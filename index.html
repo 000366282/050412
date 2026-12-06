@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Page Title</title>
+	<link rel="icon" href="data:,">
+	<style>
+		body  {
+			margin: 0;
+			background-color: #1f1f1f;
+			color: #dfdfdf;
+		}
+		div {
+			border: 1px solid #dfdfdf;
+			padding: 8px;
+		}
+		label, textarea, button {
+			display: block;
+		}
+	</style>
+</head>
+
+<body>
+	<div>
+		<h2>model state</h2>
+		<div>
+			<p>Summarizer model: <span id='summarizerState'>pending</span></p>
+			<p>QA model: <span id='qaState'>pending</span></p>
+			<p id='logger'></p>
+		</div>
+	</div>
+	<div>
+		<h2>text</h2>
+		<div>
+			<div>
+				<label>file input</label>
+				<input id='fileInput' type='file' accept='.pdf,.txt'>
+			</div>
+			<div>
+				<label>file content</label>
+				<textarea id='fileContent' rows="8" cols="64"></textarea>
+				<button id='taClear'>clear</button>
+			</div>
+		</div>
+	</div>
+	<div>
+		<h2>summarization</h2>
+		<div>
+			<div>
+				<label>max_length</label>
+				<input id='max_length' type='number' min='1' value='1000'>
+			</div>
+			<div>
+				<label>min_length</label>
+				<input id='min_length' type='number' min='1' value='30'>
+			</div>
+			<div>
+				<label>do_sample</label>
+				<input id='do_sample' type='checkbox' min='1'>
+			</div>
+			<button id='btnSummarize' disabled>summarize</button>
+			<div>
+				<p>summary output</p>
+				<p id='summaryOutput'></p>
+			</div>
+		</div>
+	</div>
+	<div>
+		<h2>question-answering</h2>
+		<div>
+			<div>
+				<label>question</label>
+				<input id='question' type='text'>
+			</div>
+			<button id='btnAnswer' disabled>answer</button>
+			<div>
+				<p>answer output</p>
+				<p>Answer: <span id='qaAnswer'></span></p>
+				<p>Score: <span id='qaScore'></span></p>
+			</div>
+		</div>
+	</div>
+	
+    <script type='module'>
+		import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist'
+		GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
+		import { pipeline, env } from '@huggingface/transformers'
+		env.backends.onnx.wasm.proxy = false
+
+
+		document.getElementById('summarizerState').textContent = 'loading'
+		const summarizer = await pipeline("summarization", "Falconsai/text_summarization", {dtype: 'fp32'})
+		document.getElementById('summarizerState').textContent = 'loaded'
+		document.getElementById('qaState').textContent = 'loading'
+		const answerer = await pipeline("question-answering", "onnx-community/tinyroberta-squad2-ONNX")
+		document.getElementById('qaState').textContent = 'loaded'
+
+		async function pdfToTxt(file) {
+		  const pdf = await getDocument({data:await file.arrayBuffer()}).promise;
+		  return Promise.all([...Array(pdf.numPages).keys()]
+			.map(async num => (await (await pdf.getPage(num + 1)).getTextContent())
+			  .items.map(item => item.str).join(' ')))
+			.then(pages => pages.join('\n'));
+		}
+
+		document.getElementById('fileInput').addEventListener('change', async (e) => {
+			let file = e.target.files[0]
+			if (!file) return
+			document.getElementById('fileContent').value =
+				file.name.endsWith('.txt') ? await file.text() :
+				file.name.endsWith('.pdf') ? await pdfToTxt(file) : ''
+		})
+		document.getElementById('taClear').addEventListener('click', () => document.getElementById('fileContent').value = '')
+		document.querySelectorAll('#btnSummarize, #btnAnswer').forEach(e => e.disabled = false)
+
+		document.getElementById('btnSummarize').addEventListener('click', async (e) => {
+			let text = document.getElementById('fileContent').value.trim()
+			if (!text) return
+			let maxl = Number(document.getElementById('max_length').value)
+			let minl = Number(document.getElementById('min_length').value)
+			let dosp = document.getElementById('do_sample').checked	
+			maxl = Number.isFinite(maxl) && maxl >= 0 ? Math.round(maxl) : 1000
+			minl = Number.isFinite(minl) && minl >= 0 ? Math.round(minl) : 30
+			try{
+				document.querySelectorAll('#btnSummarize, #btnAnswer').forEach(e => e.disabled = true)
+				document.getElementById('summaryOutput').textContent = ''
+				const out = await summarizer(text, {max_length: maxl, min_length: minl, do_sample: dosp})
+				document.getElementById('summaryOutput').textContent = out[0]?.summary_text || "NONE"
+			} catch (e) {
+				document.getElementById('logger').textContent = e.message
+			}
+			document.querySelectorAll('#btnSummarize, #btnAnswer').forEach(e => e.disabled = false)
+		})
+
+		document.getElementById('btnAnswer').addEventListener('click', async (e) => {
+			let qtn = document.getElementById('question').value.trim()
+			let ctx = document.getElementById('fileContent').value.trim()
+			if (!qtn || !ctx) return
+			try{
+				document.querySelectorAll('#btnSummarize, #btnAnswer').forEach(e => e.disabled = true)
+				document.querySelectorAll('#qaAnswer, #qaScore').forEach(e => e.textContent = '')
+				const out = await answerer(qtn, ctx)
+				document.getElementById('qaAnswer').textContent = out?.answer || "NONE"
+				document.getElementById('qaScore').textContent = out?.score ?? 'NONE'
+			} catch (e) {
+				document.getElementById('logger').textContent = e.message
+			}
+			document.querySelectorAll('#btnSummarize, #btnAnswer').forEach(e => e.disabled = false)
+		})
+	</script>
+</body>
+
+</html>
